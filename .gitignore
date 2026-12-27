@@ -1,6 +1,7 @@
 # Claude API secrets — NEVER commit these
 settings.txt
 settings.json
+.cc-switch-*/
 
 # Dependencies
 node_modules/

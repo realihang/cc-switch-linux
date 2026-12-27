@@ -1,6 +1,7 @@
 const fs     = require('fs');
 const path   = require('path');
 const os     = require('os');
+const { readSettingsJson, writeSettingsJson } = require('./claude_manager');
 
 const CLAUDE_DIR = path.join(os.homedir(), '.claude');
 const JSON_PATH  = path.join(CLAUDE_DIR, 'settings.json');
@@ -26,17 +27,20 @@ function checkEnvVars() {
     return { url, token };
 }
 
-function readSettingsJson() {
-    if (!fs.existsSync(JSON_PATH)) return { exists: false, data: null };
-    try {
-        const data = JSON.parse(fs.readFileSync(JSON_PATH, 'utf-8'));
-        return { exists: true, data };
-    } catch (e) {
-        return { exists: true, data: null, parseError: e.message };
-    }
+function createSettingsTxt(content) {
+    fs.mkdirSync(CLAUDE_DIR, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(TXT_PATH, content, { flag: 'wx', mode: 0o600 });
 }
 
 function buildSettingsTxtEntry(url, token, source) {
+    for (const value of [url, token]) {
+        if (value !== null && (typeof value !== 'string' || /[\r\n]/.test(value))) {
+            throw new Error('Migration requires single-line strings. Original config unchanged.');
+        }
+    }
+    if (url?.includes(',')) {
+        throw new Error('Encode commas in the URL as %2C before migration.');
+    }
     return `#LegacyAccount\n##Imported from ${source}\n${url || ''},${token || ''}\n`;
 }
 
@@ -65,7 +69,7 @@ function main() {
 
     if (envVars.url || envVars.token) {
         envHasConfig = true;
-        warn(`ANTHROPIC_BASE_URL   is set in environment: ${envVars.url || '(empty)'}`);
+        warn(`ANTHROPIC_BASE_URL in environment: ${envVars.url ? '(present, hidden)' : '(empty)'}`);
         warn(`ANTHROPIC_AUTH_TOKEN is set in environment: ${envVars.token ? '(present, hidden)' : '(empty)'}`);
         warn('These shell-level variables can override settings.json and may conflict.');
         info('Tip: remove them from ~/.bashrc / ~/.zshrc / ~/.profile after migration.');
@@ -76,13 +80,12 @@ function main() {
 
     console.log(`${BOLD}[2/3] Checking ~/.claude/settings.json${RESET}`);
     sep();
-    const { exists: jsonExists, data: jsonData, parseError } = readSettingsJson();
+    const jsonData = readSettingsJson(JSON_PATH);
+    const jsonExists = jsonData !== null;
 
     if (!jsonExists) {
         warn('settings.json not found. Claude Code may not be installed yet.');
         info(`Expected location: ${JSON_PATH}`);
-    } else if (parseError) {
-        err(`settings.json exists but could not be parsed: ${parseError}`);
     } else {
         ok(`settings.json found: ${JSON_PATH}`);
     }
@@ -93,9 +96,9 @@ function main() {
 
     if (jsonHasConfig) {
         warn(`settings.json contains an existing API config:`);
-        info(`  ANTHROPIC_BASE_URL:   ${jsonUrl   || '(empty)'}`);
+        info(`  ANTHROPIC_BASE_URL:   ${jsonUrl ? '(present, hidden)' : '(empty)'}`);
         info(`  ANTHROPIC_AUTH_TOKEN: ${jsonToken ? '(present, hidden)' : '(empty)'}`);
-    } else if (jsonExists && !parseError) {
+    } else if (jsonExists) {
         ok('settings.json has no conflicting API credentials.');
     }
     console.log();
@@ -106,16 +109,21 @@ function main() {
     const txtExists = fs.existsSync(TXT_PATH);
 
     if (txtExists) {
+        if (!fs.lstatSync(TXT_PATH).isFile()) {
+            throw new Error('Expected settings.txt to be a regular file.');
+        }
+        fs.chmodSync(TXT_PATH, 0o600);
         ok(`settings.txt already exists: ${TXT_PATH}`);
         info('Skipping creation — not overwriting existing file.');
         console.log();
     } else if (jsonHasConfig || envHasConfig) {
-        const legacyUrl   = jsonUrl   || envVars.url   || '';
-        const legacyToken = jsonToken || envVars.token || '';
+        // Never send one provider's token to another provider's URL.
+        const legacyUrl   = jsonHasConfig ? jsonUrl : envVars.url;
+        const legacyToken = jsonHasConfig ? jsonToken : envVars.token;
         const source      = jsonHasConfig ? 'settings.json' : 'environment variables';
 
         const txtContent = buildSettingsTxtEntry(legacyUrl, legacyToken, source);
-        fs.writeFileSync(TXT_PATH, txtContent, 'utf-8');
+        createSettingsTxt(txtContent);
         ok(`Legacy config extracted → settings.txt created: ${TXT_PATH}`);
         info(`  Source: ${source}`);
         info(`  Account: LegacyAccount / "Imported from ${source}"`);
@@ -123,13 +131,13 @@ function main() {
 
         if (jsonHasConfig && jsonData) {
             const cleaned = clearEnvFromSettings(jsonData);
-            fs.writeFileSync(JSON_PATH, JSON.stringify(cleaned, null, 2) + '\n', 'utf-8');
+            writeSettingsJson(JSON_PATH, cleaned);
             ok('ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN removed from settings.json.');
             info('All other settings.json fields preserved.');
         }
         console.log();
     } else {
-        fs.writeFileSync(TXT_PATH, '', 'utf-8');
+        createSettingsTxt('');
         ok(`No legacy config found. Empty settings.txt created: ${TXT_PATH}`);
         info('Use `cchange` to add your first API account.');
         console.log();
@@ -157,4 +165,9 @@ function main() {
     console.log();
 }
 
-main();
+try {
+    main();
+} catch (error) {
+    err(error.message);
+    process.exitCode = 1;
+}

@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 394" width="900" height="394" role="img" aria-labelledby="title desc">
+  <title id="title">ccswitch · Example profiles</title>
+  <desc id="desc">Switch view with Work selected and Primary active. Backup and Personal are available. Model List and Claude OFF are below the accounts.</desc>
+  <rect width="900" height="394" rx="16" fill="#131826"/>
+  <path d="M0 48H900" stroke="#323b54"/>
+  <circle cx="26" cy="24" r="6" fill="#fa8187"/>
+  <circle cx="48" cy="24" r="6" fill="#f5bf58"/>
+  <circle cx="70" cy="24" r="6" fill="#4dd9a9"/>
+  <g font-family="'DejaVu Sans Mono', Consolas, monospace" font-size="21" fill="#eef4ff">
+    <text x="450" y="30" fill="#b0bcd6" text-anchor="middle" font-size="17">ccswitch  /  example profiles</text>
+    <text x="44" y="94" xml:space="preserve" textLength="812" lengthAdjust="spacingAndGlyphs">=========== Claude API Manager [Mode: Switch] ===========</text>
+    <text x="44" y="132" fill="#abbcd6" textLength="812" lengthAdjust="spacingAndGlyphs">[↑/↓]Move [Enter] Select [Esc] Back/Cancel [Ctrl+C] Exit</text>
+    <g fill="#aad8ff" font-weight="bold">
+      <text x="101" y="186">Accounts</text>
+      <text x="612" y="186">APIs</text>
+    </g>
+    <path d="M44 204H856" stroke="#54617a" stroke-width="2" stroke-dasharray="8 6"/>
+    <g fill="#ffcf70" font-weight="bold">
+      <text x="44" y="241" fill="#78e2fa">❯</text>
+      <text x="72" y="241">✔</text><text x="101" y="241">Work</text>
+      <text x="584" y="241">✔</text><text x="612" y="241">Primary</text>
+    </g>
+    <text x="101" y="279">Personal</text><text x="612" y="279">Backup</text>
+    <text x="72" y="317" fill="#c6a6ff">◆</text><text x="101" y="317" fill="#c6a6ff">Model List</text>
+    <text x="72" y="355" fill="#ff929e">-</text><text x="101" y="355" fill="#ff929e">Claude OFF</text>
+  </g>
+</svg>
