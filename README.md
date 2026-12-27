@@ -10,6 +10,8 @@
 
 </div>
 
+![Switch view · Work / Primary · 账户与接口选择示例](docs/switch.svg)
+
 ---
 
 <p align="center">
@@ -24,104 +26,86 @@
 
 ## English
 
-### What is this?
+### Switch accounts from the terminal
 
-`cc-switch-linux` is an interactive terminal UI tool for Linux that lets you store multiple Claude API accounts and configurations in a plain-text file (`settings.txt`) and switch the active one into Claude Code's `settings.json` instantly — no manual editing required.
+Keep several named API configurations for Claude Code on one Linux machine. Select an account, pick its API and optionally choose a model. The manager writes the selection locally and makes no API requests.
 
-### Features
+```mermaid
+flowchart LR
+    A["cchange<br/>Edit profiles"] --> B[("settings.txt<br/>Saved profiles")]
+    B --> C["ccswitch<br/>Account → API → Model"]
+    C --> D[("settings.json<br/>Active profile")]
+    B --> E["ccshow<br/>Redacted preview"]
+    classDef active fill:#d1fae5,color:#064e3b,stroke:#059669
+    class D active
+```
 
-- **Switch Mode** (`ccswitch`) — quickly activate any stored API configuration; auto-selects when only one API/model exists; choose model after API selection
-- **Change Mode** (`cchange`) — add / update / delete accounts and API entries; press `m` to enter reorder mode and rearrange items
-- **Show** (`ccshow`) — display stored settings in JSON format
-- **Model List** — define a shared model list in `settings.txt`; select the active model directly from the TUI
-- Keyboard-driven TUI: `↑ ↓ Enter Esc F2 m Ctrl+C`
-- Multi-account support, each with multiple API entries
-- Plaintext storage — no encryption, simple and transparent
+The cursor `❯` marks your selection. The check mark `✔` indicates the active profile in this example.
 
-### Requirements
+```text
+=========== Claude API Manager [Mode: Switch] ===========
+[↑/↓]Move [Enter] Select [Esc] Back/Cancel [Ctrl+C] Exit
 
-- Node.js ≥ 14
-- Linux (uses terminal raw mode)
-- [Claude Code CLI](https://claude.ai/code) (`settings.json` must exist in the same directory as the script)
+    Accounts                            APIs
+---------------------------------------------------------
+❯ ✔ Work                            ✔ Primary
+    Personal                          Backup
+  ◆ Model List
+  - Claude OFF
+```
 
-### Installation
+### Install on Linux
 
-1. **Clone the repository**
+Use **Node.js 14+**, an interactive terminal and [Claude Code](https://claude.ai/code). No npm packages are required.
 
-   ```bash
-   git clone https://github.com/realihang/cc-switch-linux.git
-   ```
-
-2. **Run the setup check** (first-time only)
-
-   ```bash
-   node cc-switch-linux/setup_check.js
-   ```
-
-   This script inspects your existing environment for any prior Claude configuration
-   (`ANTHROPIC_*` env vars, `~/.claude/settings.json`) and handles it automatically:
-
-   - If legacy config is found → extracts it into `~/.claude/settings.txt` and clears
-     the API credentials from `settings.json` (all other settings are preserved)
-   - If no legacy config → creates an empty `~/.claude/settings.txt` ready for use
-
-3. **Copy the script to your Claude config directory**
-
-   ```bash
-   cp cc-switch-linux/claude_manager.js ~/.claude/
-   ```
-
-4. **Add aliases to `~/.bashrc`**
-
-   ```bash
-   alias ccswitch="node ~/.claude/claude_manager.js switch"
-   alias cchange="node ~/.claude/claude_manager.js change"
-   alias ccshow="node ~/.claude/claude_manager.js show"
-   ```
-
-5. **Reload your shell**
-
-   ```bash
-   source ~/.bashrc
-   ```
-
-### Usage
+> **Before setup** · Back up `~/.claude/settings.json` privately. When `settings.txt` is missing, setup moves `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` out of the JSON file. If neither is set there, it checks the shell environment. It never combines credentials from different sources. Existing profile contents are preserved.
 
 ```bash
-ccswitch   # Open Switch UI — pick API then model, auto-skips single-item lists
-cchange    # Open Change UI — manage accounts, APIs & models; press m to reorder
-ccshow     # Print stored settings as JSON to stdout
+git clone https://github.com/realihang/cc-switch-linux.git
+cd cc-switch-linux
+node setup_check.js
+cp claude_manager.js ~/.claude/
 ```
+
+Run these aliases in Bash. To keep them for future sessions, add the three lines to `~/.bashrc`.
+
+```bash
+alias ccswitch="node ~/.claude/claude_manager.js switch"
+alias cchange="node ~/.claude/claude_manager.js change"
+alias ccshow="node ~/.claude/claude_manager.js show"
+```
+
+1. Run `cchange`. For an empty store, choose **New User → New API → + New URL**. Enter your endpoint and paste the token at the hidden prompt. Press `Ctrl+C` when finished.
+2. Run `ccswitch`. Select the account and API. Single options are automatic. With no model list, your current model stays unchanged. **Model List** changes just the model. **Claude OFF** clears the two API fields.
+3. Run `ccshow` to inspect **saved** profiles. By default, it shows only the URL origin and masks tokens. `ccshow --reveal` prints full credentials. Keep this output out of logs, chats and screenshots.
+
+Shell variables can still override your choices. After migration, check the imported profile before removing conflicting exports from your shell configuration.
+
+### Edit profiles and models
 
 | Key | Action |
-|-----|--------|
-| `↑` / `↓` | Navigate (or Swap items in Reorder mode) |
-| `Enter` | Select / Confirm |
-| `Esc` | Go back / Cancel |
-| `F2` | Rename (Change mode only) |
-| `m` | Toggle Reorder mode (Change mode only) |
+| --- | --- |
+| `↑` / `↓` | Move the cursor or swap adjacent items during reordering |
+| `Enter` / `Esc` | Select or go back. Either key saves a reorder |
+| `F2` / `m` | Rename or toggle reordering in `cchange` |
 | `Ctrl+C` | Exit |
 
-### `settings.txt` Format
+See [settings.txt.example](settings.txt.example). The optional `@models` line introduces a comma-separated list of `display name:model ID` pairs. Each API uses a single `URL,token` line. Encode commas in URLs as `%2C`. Legacy JSON entries are also supported.
 
-```
+```text
 @models
-DisplayName1:model-id-1,DisplayName2:model-id-2
+Fast:model-fast,Long:model-long
 
-#AccountName
-##API Entry Name (e.g. Claude 4.75x)
-https://your-api-endpoint/v1,your-token-here
+#Work
+##Primary
+https://api.example.org/v1,replace-with-your-token
+##Backup
+https://backup.example.org/v1,replace-with-a-different-token
 ```
 
-> **`@models`** *(optional)* — defines the selectable model list shown in the TUI.
-> Format: comma-separated `DisplayName:model-value` pairs.
-> Models can be switched independently of account credentials.
+Both files contain **plaintext** credentials. The manager writes regular files with owner-only permissions (`0600`) on Linux. Keep them private and out of version control. If the JSON file is malformed, fix or restore it before switching.
 
-> **API config** — simple `url,token` per line under each `##API` header.
-> The script also supports legacy JSON-block format for backward compatibility.
-
-> ⚠️ **Never commit `settings.txt` or `settings.json`** — they contain your API tokens.
-> Both files are already listed in `.gitignore`.
+Run `npm test` in the repository to exercise setup, switching, redaction and error handling using temporary files and dummy profiles.
 
 ---
 
@@ -129,108 +113,86 @@ https://your-api-endpoint/v1,your-token-here
 
 ## 中文
 
-### 这是什么？
+### 在终端切换 Claude Code 账户
 
-`cc-switch-linux` 是一个 Linux 终端 UI（TUI）工具，将多个 Claude API 账户和配置保存在纯文本文件（`settings.txt`）中，一键将选中的配置写入 Claude Code 的 `settings.json`，无需手动编辑。
+在一台 Linux 电脑上保存多套 API 配置，切换时选中账户、接口和可选的模型即可。工具只读写本地文件，切换时不会向接口发送请求。
 
-### 功能特性
+```mermaid
+flowchart LR
+    A["cchange<br/>管理账户"] --> B[("settings.txt<br/>保存的全部配置")]
+    B --> C["ccswitch<br/>选择账户、接口和模型"]
+    C --> D[("settings.json<br/>当前配置")]
+    B --> E["ccshow<br/>脱敏预览"]
+    classDef active fill:#d1fae5,color:#064e3b,stroke:#059669
+    class D active
+```
 
-- **切换模式**（`ccswitch`）— 快速激活任意已存储的 API 配置；单项自动跳过；选完 API 后可自主选择模型
-- **管理模式**（`cchange`）— 增加 / 更新 / 删除账户和 API 条目；按 `m` 进入排序模式调整次序
-- **查看**（`ccshow`）— 以 JSON 格式显示已存储的配置
-- **模型列表** — 在 `settings.txt` 中定义共享模型列表；可在 TUI 中直接选择当前激活的模型
-- 键盘驱动 TUI：`↑ ↓ Enter Esc F2 m Ctrl+C`
-- 支持多账户，每个账户可配置多条 API
-- 明文存储 — 无加密，简单透明
+### 安装
 
-### 环境要求
+准备好 Linux 交互终端、**Node.js 14 或更高版本**和 [Claude Code](https://claude.ai/code)。无须安装 npm 依赖。
 
-- Node.js ≥ 14
-- Linux（使用终端 raw 模式）
-- [Claude Code CLI](https://claude.ai/code)（`settings.json` 需与脚本在同一目录）
-
-### 安装步骤
-
-1. **克隆仓库**
-
-   ```bash
-   git clone https://github.com/realihang/cc-switch-linux.git
-   ```
-
-2. **运行自检脚本**（仅首次）
-
-   ```bash
-   node cc-switch-linux/setup_check.js
-   ```
-
-   该脚本会检查系统中是否存在旧的 Claude 配置（`ANTHROPIC_*` 环境变量、`~/.claude/settings.json`），并自动处理：
-
-   - 若发现旧配置 → 提取至 `~/.claude/settings.txt`，并清除 `settings.json` 中的 API 凭据（其他配置保留）
-   - 若无旧配置 → 创建空的 `~/.claude/settings.txt`，可直接使用
-
-3. **将脚本复制到 Claude 配置目录**
-
-   ```bash
-   cp cc-switch-linux/claude_manager.js ~/.claude/
-   ```
-
-4. **在 `~/.bashrc` 添加别名**
-
-   ```bash
-   alias ccswitch="node ~/.claude/claude_manager.js switch"
-   alias cchange="node ~/.claude/claude_manager.js change"
-   alias ccshow="node ~/.claude/claude_manager.js show"
-   ```
-
-5. **重新加载 Shell**
-
-   ```bash
-   source ~/.bashrc
-   ```
-
-### 使用方法
+> **安装前请备份** `~/.claude/settings.json` 并妥善保管。首次生成 `settings.txt` 时，脚本会把 JSON 中的 `ANTHROPIC_BASE_URL` 和 `ANTHROPIC_AUTH_TOKEN` 移到新文件中，保留其他字段。仅当两项都未配置时，才会读取当前终端的环境变量作为迁移来源。已有的 `settings.txt` 内容会保留。
 
 ```bash
-ccswitch   # 打开切换 UI — 选 API 再选模型，单项自动跳过
-cchange    # 打开管理 UI — 管理账户、API 和模型；按 m 进入排序模式
-ccshow     # 以 JSON 格式打印已存储的配置
+git clone https://github.com/realihang/cc-switch-linux.git
+cd cc-switch-linux
+node setup_check.js
+cp claude_manager.js ~/.claude/
 ```
+
+在 Bash 中执行下面三行即可使用快捷命令。希望下次打开终端时仍然生效，可将这三行加入 `~/.bashrc`。
+
+```bash
+alias ccswitch="node ~/.claude/claude_manager.js switch"
+alias cchange="node ~/.claude/claude_manager.js change"
+alias ccshow="node ~/.claude/claude_manager.js show"
+```
+
+### 第一次切换
+
+1. 运行 `cchange`。若列表为空，依次选择 **New User → New API → + New URL**，按提示填入账户名、接口名、地址和令牌。输入令牌时屏幕不会显示字符。保存后按 `Ctrl+C` 退出。
+2. 运行 `ccswitch`，选择账户和接口。只有一个接口或模型时会自动选中。未配置模型列表时，已有模型保持不变。单独选择 **Model List** 可只切换模型，选择 **Claude OFF** 会清空上述两个 API 字段。
+3. 运行 `ccshow` 查看已保存的配置。默认隐藏令牌，地址只显示协议、主机和端口。`ccshow --reveal` 会显示完整凭据，请勿把输出写入日志或分享截图。
+
+如果切换后仍使用旧接口，请核对迁移结果，再检查当前终端和 Shell 启动文件中的同名环境变量。
 
 | 按键 | 操作 |
-|------|------|
-| `↑` / `↓` | 上下导航（排序模式下为交换位置）|
-| `Enter` | 确认选择 |
-| `Esc` | 返回 / 取消 |
-| `F2` | 重命名（仅 Change 模式）|
-| `m` | 切换排序模式（仅 Change 模式）|
+| --- | --- |
+| `↑` / `↓` | 移动光标，排序时交换相邻条目 |
+| `Enter` / `Esc` | 确认或返回，排序时任一键均会保存 |
+| `F2` / `m` | 在 `cchange` 中重命名或切换排序模式 |
 | `Ctrl+C` | 退出 |
 
-### `settings.txt` 格式
+### 配置示例
 
-```
+参考 [settings.txt.example](settings.txt.example)。`@models` 段可省略，下一行按 `显示名:模型 ID` 填写，多项用英文逗号分隔。每个接口占一行 `地址,令牌`，地址中的逗号请写成 `%2C`。也可读取旧版 JSON 配置块。
+
+```text
 @models
-显示名1:模型ID1,显示名2:模型ID2
+快速:model-fast,长文本:model-long
 
-#账户名称
-##API 条目名称（如 Claude 4.75x）
-https://your-api-endpoint/v1,your-token-here
+#工作账户
+##主接口
+https://api.example.org/v1,替换为自己的令牌
+##备用接口
+https://backup.example.org/v1,替换为备用令牌
 ```
 
-> **`@models`** *（可选）* — 定义 TUI 中可选的模型列表。
-> 格式：逗号分隔的 `显示名称:模型字符串` 键值对。
-> 模型可独立于账户凭据进行切换。
+`settings.txt` 和 `settings.json` 都以**明文**保存凭据。工具在 Linux 写入普通文件时将权限设为仅当前用户可读写（`0600`）。请勿提交这两个文件。若 JSON 格式错误，先修复或恢复备份，再切换配置。
 
-> **API 配置** — 每个 `##API` 标题下方一行 `url,token`。
-> 脚本同时兼容旧版 JSON 块格式。
-
-> ⚠️ **永远不要提交 `settings.txt` 或 `settings.json`** — 它们包含你的 API 令牌。
-> 这两个文件已写入 `.gitignore`。
+在仓库目录运行 `npm test`，用临时目录和模拟数据离线验证迁移、切换、脱敏及异常处理。
 
 ---
 
 <a id="changelog"></a>
 
 ## Changelog
+
+### Unreleased
+
+- Redact tokens and show only the endpoint origin by default. Use `ccshow --reveal` for full output.
+- Preserve unrelated settings and refuse to replace malformed JSON. Keep provider credentials together during migration.
+- Handle an empty model list, auto-select a single model after API selection and protect entries during reordering.
 
 ### v2.0.0 — 2026-08-11
 

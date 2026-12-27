@@ -4,6 +4,7 @@
   "description": "An interactive terminal UI for managing multiple Claude API configurations on Linux — plaintext storage",
   "main": "claude_manager.js",
   "scripts": {
+    "test": "node tests/cli.js",
     "setup": "node setup_check.js",
     "switch": "node claude_manager.js switch",
     "change": "node claude_manager.js change",

@@ -7,6 +7,49 @@ const JSON_PATH = path.join(__dirname, 'settings.json');
 
 // -- Plaintext storage (no encryption) --
 
+function readSettingsJson(file) {
+    let text;
+    try {
+        text = fs.readFileSync(file, 'utf8');
+    } catch (error) {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+    }
+
+    let data;
+    try {
+        data = JSON.parse(text);
+    } catch {
+        // Parser diagnostics can include fragments of the user's token.
+        throw new Error('Invalid settings.json. Fix its JSON syntax before continuing.');
+    }
+    const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+    if (!isObject(data) || ('env' in data && !isObject(data.env))) {
+        throw new Error('settings.json and its optional env field must be JSON objects.');
+    }
+    return data;
+}
+
+// Keep the old file intact until the complete replacement is ready on the same filesystem.
+function writePrivateFile(file, content) {
+    if (fs.existsSync(file) && !fs.lstatSync(file).isFile()) {
+        throw new Error('Refusing to replace a symlink or non-regular settings file.');
+    }
+    const dir = fs.mkdtempSync(path.join(path.dirname(file), '.cc-switch-'));
+    const temp = path.join(dir, path.basename(file));
+    try {
+        fs.writeFileSync(temp, content, { mode: 0o600, flag: 'wx' });
+        fs.renameSync(temp, file);
+    } finally {
+        if (fs.existsSync(temp)) fs.unlinkSync(temp);
+        fs.rmdirSync(dir);
+    }
+}
+
+function writeSettingsJson(file, settings) {
+    writePrivateFile(file, JSON.stringify(settings, null, 2) + '\n');
+}
+
 function readPlaintext() {
     if (!fs.existsSync(TXT_PATH)) return null;
     return fs.readFileSync(TXT_PATH, 'utf-8');
@@ -30,8 +73,8 @@ function parseSettingsContent(content) {
                     const url = json.env?.ANTHROPIC_BASE_URL || '';
                     const token = json.env?.ANTHROPIC_AUTH_TOKEN || '';
                     currentApi.config = `${url},${token}`;
-                } catch (e) {
-                    currentApi.config = joined;
+                } catch {
+                    throw new Error('Invalid legacy JSON entry in settings.txt.');
                 }
             } else {
                 currentApi.config = joined;
@@ -43,6 +86,7 @@ function parseSettingsContent(content) {
     for (let line of lines) {
         const tLine = line.trim();
         if (tLine === '@models') { inModels = true; continue; }
+        if (inModels && tLine.startsWith('#')) inModels = false;
         if (inModels) {
             if (tLine !== '') {
                 loadedModels = tLine.split(',').map(m => {
@@ -94,7 +138,7 @@ function saveData() {
     });
 
     const plaintext = out.trim() + '\n';
-    fs.writeFileSync(TXT_PATH, plaintext, 'utf-8');
+    writePrivateFile(TXT_PATH, plaintext);
 }
 
 function parseConfig(config) {
@@ -103,19 +147,34 @@ function parseConfig(config) {
     return { url: config.substring(0, idx), token: config.substring(idx + 1) };
 }
 
+function displayEndpoint(url) {
+    if (!url) return '';
+    try {
+        const endpoint = new URL(url);
+        if (['http:', 'https:'].includes(endpoint.protocol)) return endpoint.origin;
+    } catch {
+        // Never log an unparsed configuration line.
+    }
+    return '[hidden]';
+}
+
 function getAllUrls() {
-    const urls = new Set();
+    const urls = new Map();
     accounts.forEach(acc => acc.apis.forEach(api => {
         const { url } = parseConfig(api.config);
-        if (url) urls.add(url);
+        if (url && !urls.has(url)) {
+            // Profiles can share an origin while using different paths.
+            const label = `${displayEndpoint(url)} [${acc.name} / ${api.name}]`;
+            urls.set(url, { url, label });
+        }
     }));
-    return Array.from(urls);
+    return Array.from(urls.values());
 }
 
 function getActiveConfig() {
     if (!fs.existsSync(JSON_PATH)) return { account: 'Claude OFF', api: null, model: null };
     try {
-        const settings = JSON.parse(fs.readFileSync(JSON_PATH, 'utf-8'));
+        const settings = readSettingsJson(JSON_PATH);
         const activeToken = settings.env?.ANTHROPIC_AUTH_TOKEN;
         const activeUrl = settings.env?.ANTHROPIC_BASE_URL;
         const activeModel = settings.model;
@@ -138,57 +197,32 @@ function getActiveConfig() {
     }
 }
 
-// -- Sub-commands: ccshow / ccpasswd --
-
-const _cmd = process.argv[2];
-
-if (_cmd === 'show') {
-    if (!fs.existsSync(TXT_PATH)) {
-        console.log('No settings found. (' + TXT_PATH + ')');
-        process.exit(1);
-    }
-    try {
-        var content = fs.readFileSync(TXT_PATH, 'utf-8');
-        var parsed = parseSettingsContent(content);
-        var out = {};
-        if (parsed.models && parsed.models.length > 0) {
-            out._models = {};
-            parsed.models.forEach(function(m) {
-                out._models[m.key] = m.value;
-            });
+function showSettings(reveal) {
+    const content = readPlaintext();
+    if (content === null) throw new Error('No settings found. Run setup_check.js first.');
+    const { models, accounts } = parseSettingsContent(content);
+    const out = Object.create(null);
+    if (models.length) out._models = Object.fromEntries(models.map(m => [m.key, m.value]));
+    for (const account of accounts) {
+        const apis = Object.create(null);
+        for (const api of account.apis) {
+            const { url, token } = parseConfig(api.config);
+            apis[api.name] = {
+                ANTHROPIC_BASE_URL: reveal ? url : displayEndpoint(url),
+                ANTHROPIC_AUTH_TOKEN: reveal || !token ? token : '[redacted]'
+            };
         }
-        parsed.accounts.forEach(function(acc) {
-            var apis = {};
-            acc.apis.forEach(function(api) {
-                var cfg = parseConfig(api.config);
-                apis[api.name] = {
-                    ANTHROPIC_BASE_URL: cfg.url,
-                    ANTHROPIC_AUTH_TOKEN: cfg.token
-                };
-            });
-            out[acc.name] = apis;
-        });
-        var json = JSON.stringify(out, null, 2);
-        console.log(json);
-    } catch (e) {
-        console.error('Read failed:', e.message);
-        process.exit(1);
+        out[account.name] = apis;
     }
-    process.exit(0);
-}
-
-if (_cmd === 'passwd') {
-    console.log('passwd is no longer needed - settings are stored in plaintext.');
-    process.exit(0);
+    console.log(JSON.stringify(out, null, 2));
 }
 
 const MODE = process.argv[2] === 'change' ? 'CHANGE' : 'SWITCH';
-const data = loadData();
-let accounts = data.accounts;
-let models = data.models;
-let urls = getAllUrls();
+let accounts = [];
+let models = [];
+let urls = [];
 
-let state = {
+const state = {
     focus: 'LEFT',
     leftIdx: 0,
     rightIdx: 0,
@@ -386,7 +420,7 @@ function render() {
     if (state.focus === 'URL') {
         console.log('\n---------------------------------------------------------');
         console.log('Select ANTHROPIC_BASE_URL:');
-        const urlList = [...urls, '+ New URL'];
+        const urlList = [...urls.map(item => item.label), '+ New URL'];
         urlList.forEach((u, i) => {
             console.log(i === state.urlIdx ? `\x1b[36m  ❯ ${u}\x1b[0m` : `    ${u}`);
         });
@@ -406,13 +440,14 @@ function render() {
     }
 }
 
-function promptText(query) {
+function promptText(query, { secret = false } = {}) {
     return new Promise(resolve => {
         process.stdin.removeListener('keypress', handleKeypress);
         setTimeout(() => {
             const rl = readline.createInterface({
                 input: process.stdin,
-                output: process.stdout
+                output: secret ? null : process.stdout,
+                terminal: Boolean(process.stdin.isTTY)
             });
 
             let isCancelled = false;
@@ -423,7 +458,7 @@ function promptText(query) {
                     rl.close();
                     process.stdin.removeListener('keypress', escapeListener);
                     process.stdin.resume();
-                    process.stdin.setRawMode(true);
+                    if (process.stdin.isTTY) process.stdin.setRawMode(true);
                     process.stdin.on('keypress', handleKeypress);
                     resolve(null);
                 }
@@ -431,12 +466,14 @@ function promptText(query) {
 
             process.stdin.on('keypress', escapeListener);
 
-            rl.question(`\n\x1b[36m? \x1b[0m${query}`, ans => {
+            const prompt = `\n\x1b[36m? \x1b[0m${query}`;
+            if (secret) process.stdout.write(prompt);
+            rl.question(secret ? '' : prompt, ans => {
                 if (isCancelled) return;
                 process.stdin.removeListener('keypress', escapeListener);
                 rl.close();
                 process.stdin.resume();
-                process.stdin.setRawMode(true);
+                if (process.stdin.isTTY) process.stdin.setRawMode(true);
                 process.stdin.on('keypress', handleKeypress);
                 resolve(ans.trim());
             });
@@ -481,7 +518,12 @@ async function finishApiConfig(selectedUrl) {
         }
         selectedUrl = newUrl;
     }
-    const token = await promptText('Enter ANTHROPIC_AUTH_TOKEN: ');
+    if (selectedUrl.includes(',')) {
+        render();
+        console.error('Encode commas in the URL as %2C before saving.');
+        return;
+    }
+    const token = await promptText('Enter ANTHROPIC_AUTH_TOKEN (hidden): ', { secret: true });
     if (token === null) {
         state.focus = 'URL';
         render();
@@ -511,25 +553,49 @@ async function finishApiConfig(selectedUrl) {
     }, 600);
 }
 
-// Complete a pending SWITCH: write settings with chosen model and exit
-function completeSwitch(modelValue, modelKey) {
+// An API-only switch keeps the previous model. A model-only switch keeps the API.
+function completeSwitch(api, model) {
     process.stdin.removeListener('keypress', handleKeypress);
-    const ps = state.pendingSwitch;
-    let settings = {};
-    try { if (fs.existsSync(JSON_PATH)) settings = JSON.parse(fs.readFileSync(JSON_PATH, 'utf-8')); } catch (e) {}
-    if (!settings.env) settings.env = {};
-    settings.env.ANTHROPIC_BASE_URL = ps.url;
-    settings.env.ANTHROPIC_AUTH_TOKEN = ps.token;
-    settings.model = modelValue;
-    fs.writeFileSync(JSON_PATH, JSON.stringify(settings, null, 2), 'utf-8');
+    const settings = readSettingsJson(JSON_PATH) || {};
+    const summary = [];
+    if (api) {
+        if (!settings.env) settings.env = {};
+        settings.env.ANTHROPIC_BASE_URL = api.url;
+        settings.env.ANTHROPIC_AUTH_TOKEN = api.token;
+        summary.push(api.userName ? `[${api.userName}] ${api.apiName}` : 'Claude OFF: Config cleared.');
+    }
+    if (model) {
+        settings.model = model.value;
+        summary.push(`Model: ${model.key} (${model.value})`);
+    }
+    writeSettingsJson(JSON_PATH, settings);
     render();
     setTimeout(() => {
-        console.log(`\n✅ Switched to: \x1b[93m[${ps.userName}] ${ps.apiName}\x1b[0m  Model: \x1b[93m${modelKey} (${modelValue})\x1b[0m  \x1b[90m${ps.url}\x1b[0m`);
+        console.log(`\n✅ ${summary.join('  ')}  ${displayEndpoint(settings.env?.ANTHROPIC_BASE_URL)}`);
         process.exit(0);
     }, 500);
 }
 
-async function handleKeypress(str, key) {
+function selectApi(account, apiIndex) {
+    const api = account.apis[apiIndex];
+    const selected = {
+        ...parseConfig(api.config),
+        userName: account.name,
+        apiName: api.name
+    };
+    if (models.length <= 1) return completeSwitch(selected, models[0]);
+    state.pendingSwitch = selected;
+    state.leftIdx = accounts.length;
+    state.focus = 'RIGHT';
+    state.rightIdx = 0;
+    render();
+}
+
+function handleKeypress(str, key) {
+    dispatchKeypress(key).catch(reportError);
+}
+
+async function dispatchKeypress(key) {
     if (key.ctrl && key.name === 'c') process.exit();
 
     const isChange = MODE === 'CHANGE';
@@ -574,7 +640,7 @@ async function handleKeypress(str, key) {
     }
 
     // m - Toggle reorder mode (CHANGE mode only)
-    if (key.name === 'm' && !key.ctrl && isChange && !state.pendingSwitch) {
+    if (key.name === 'm' && !key.ctrl && isChange && ['LEFT', 'RIGHT'].includes(state.focus)) {
         state.reorderMode = !state.reorderMode;
         if (!state.reorderMode) saveData();
         render();
@@ -603,7 +669,7 @@ async function handleKeypress(str, key) {
                     [accounts[state.leftIdx], accounts[newIdx]] = [accounts[newIdx], accounts[state.leftIdx]];
                     state.leftIdx = newIdx;
                 }
-            } else if (state.focus === 'RIGHT' && inModelList) {
+            } else if (state.focus === 'RIGHT' && inModelList && state.rightIdx < models.length) {
                 const newIdx = state.rightIdx + dir;
                 if (newIdx >= 0 && newIdx < models.length) {
                     [models[state.rightIdx], models[newIdx]] = [models[newIdx], models[state.rightIdx]];
@@ -612,7 +678,7 @@ async function handleKeypress(str, key) {
             } else if (state.focus === 'RIGHT' && accounts[state.leftIdx]) {
                 const apis = accounts[state.leftIdx].apis;
                 const newIdx = state.rightIdx + dir;
-                if (newIdx >= 0 && newIdx < apis.length) {
+                if (state.rightIdx < apis.length && newIdx >= 0 && newIdx < apis.length) {
                     [apis[state.rightIdx], apis[newIdx]] = [apis[newIdx], apis[state.rightIdx]];
                     state.rightIdx = newIdx;
                 }
@@ -678,39 +744,11 @@ async function handleKeypress(str, key) {
                     state.rightIdx = 0;
                     render();
                 } else {
-                    process.stdin.removeListener('keypress', handleKeypress);
-                    let settings = {};
-                    try { if (fs.existsSync(JSON_PATH)) settings = JSON.parse(fs.readFileSync(JSON_PATH, 'utf-8')); } catch (e) {}
-                    if (!settings.env) settings.env = {};
-                    settings.env.ANTHROPIC_BASE_URL = '';
-                    settings.env.ANTHROPIC_AUTH_TOKEN = '';
-                    fs.writeFileSync(JSON_PATH, JSON.stringify(settings, null, 2), 'utf-8');
-                    render();
-                    setTimeout(() => {
-                        console.log(`\n✅ Claude OFF: Config cleared.`);
-                        process.exit(0);
-                    }, 500);
+                    completeSwitch({ url: '', token: '' });
                 }
             } else if (state.leftIdx === modelListIdx) {
-                // Auto-select (SWITCH only): if only 1 model, skip directly
                 if (!isChange && models.length === 1) {
-                    if (state.pendingSwitch) {
-                        completeSwitch(models[0].value, models[0].key);
-                        return;
-                    }
-                    // Standalone model switch
-                    process.stdin.removeListener('keypress', handleKeypress);
-                    let settings = {};
-                    try { if (fs.existsSync(JSON_PATH)) settings = JSON.parse(fs.readFileSync(JSON_PATH, 'utf-8')); } catch (e) {}
-                    const autoUrl = settings.env?.ANTHROPIC_BASE_URL || '';
-                    settings.model = models[0].value;
-                    fs.writeFileSync(JSON_PATH, JSON.stringify(settings, null, 2), 'utf-8');
-                    render();
-                    setTimeout(() => {
-                        console.log(`\n✅ Model switched to: \x1b[93m${models[0].key} (${models[0].value})\x1b[0m  \x1b[90m${autoUrl}\x1b[0m`);
-                        process.exit(0);
-                    }, 500);
-                    return;
+                    return completeSwitch(null, models[0]);
                 }
                 if (models.length > 0 || isChange) {
                     state.focus = 'RIGHT';
@@ -718,26 +756,8 @@ async function handleKeypress(str, key) {
                     render();
                 }
             } else if (accounts[state.leftIdx]?.apis.length > 0 || isChange) {
-                // Auto-select (SWITCH only): if only 1 API, skip to model list
                 if (!isChange && accounts[state.leftIdx].apis.length === 1) {
-                    const targetApi = accounts[state.leftIdx].apis[0];
-                    const { url, token } = parseConfig(targetApi.config);
-                    state.pendingSwitch = {
-                        url, token,
-                        userName: accounts[state.leftIdx].name,
-                        apiName: targetApi.name
-                    };
-                    // If only 1 model too, auto-complete
-                    if (models.length === 1) {
-                        completeSwitch(models[0].value, models[0].key);
-                        return;
-                    }
-                    // Go to Model List
-                    state.leftIdx = accounts.length;
-                    state.focus = 'RIGHT';
-                    state.rightIdx = 0;
-                    render();
-                    return;
+                    return selectApi(accounts[state.leftIdx], 0);
                 }
                 // Account (multiple APIs - normal flow)
                 state.focus = 'RIGHT';
@@ -764,27 +784,7 @@ async function handleKeypress(str, key) {
                         process.stdin.on('keypress', handleKeypress);
                     }, 600);
                 } else if (!isChange) {
-                    // SWITCH mode: model selected
-                    const selectedModel = models[state.rightIdx];
-
-                    if (state.pendingSwitch) {
-                        // Completing a pending API switch: write both API + model
-                        completeSwitch(selectedModel.value, selectedModel.key);
-                        return;
-                    }
-
-                    // Standalone model switch (no pending API change)
-                    process.stdin.removeListener('keypress', handleKeypress);
-                    let settings = {};
-                    try { if (fs.existsSync(JSON_PATH)) settings = JSON.parse(fs.readFileSync(JSON_PATH, 'utf-8')); } catch (e) {}
-                    const currentUrl = settings.env?.ANTHROPIC_BASE_URL || '';
-                    settings.model = selectedModel.value;
-                    fs.writeFileSync(JSON_PATH, JSON.stringify(settings, null, 2), 'utf-8');
-                    render();
-                    setTimeout(() => {
-                        console.log(`\n✅ Model switched to: \x1b[93m${selectedModel.key} (${selectedModel.value})\x1b[0m  \x1b[90m${currentUrl}\x1b[0m`);
-                        process.exit(0);
-                    }, 500);
+                    completeSwitch(state.pendingSwitch, models[state.rightIdx]);
                 } else {
                     state.focus = 'ACTION';
                     state.actionIdx = 0;
@@ -796,23 +796,7 @@ async function handleKeypress(str, key) {
                 const isDeleteUserOption = isChange && state.rightIdx === apisLen + 1;
 
                 if (!isChange) {
-                    // SWITCH mode: API selected - save pending info, then go to model list
-                    const targetApi = accounts[state.leftIdx].apis[state.rightIdx];
-                    const userName = accounts[state.leftIdx].name;
-                    const { url, token } = parseConfig(targetApi.config);
-
-                    state.pendingSwitch = {
-                        url: url,
-                        token: token,
-                        userName: userName,
-                        apiName: targetApi.name
-                    };
-
-                    // Navigate to Model List
-                    state.leftIdx = accounts.length;  // Model List row
-                    state.focus = 'RIGHT';
-                    state.rightIdx = 0;
-                    render();
+                    selectApi(accounts[state.leftIdx], state.rightIdx);
                 } else {
                     if (isNewApiOption) {
                         await handleApiConfig(true);
@@ -880,14 +864,43 @@ async function handleKeypress(str, key) {
                 }
             }
         } else if (state.focus === 'URL') {
-            const selectedUrl = state.urlIdx === urls.length ? '+ New URL' : urls[state.urlIdx];
+            const selectedUrl = state.urlIdx === urls.length ? '+ New URL' : urls[state.urlIdx].url;
             await finishApiConfig(selectedUrl);
         }
     }
 }
 
-readline.emitKeypressEvents(process.stdin);
-if (process.stdin.isTTY) process.stdin.setRawMode(true);
-process.stdin.on('keypress', handleKeypress);
+function reportError(error) {
+    process.stdin.removeListener('keypress', handleKeypress);
+    if (process.stdin.isTTY) process.stdin.setRawMode(false);
+    process.stdin.pause();
+    console.error(error.message);
+    process.exitCode = 1;
+}
 
-render();
+function main() {
+    const command = process.argv[2];
+    if (command === 'show') return showSettings(process.argv[3] === '--reveal');
+    if (command === 'passwd') {
+        console.log('passwd is no longer needed - settings are stored in plaintext.');
+        return;
+    }
+
+    ({ accounts, models } = loadData());
+    urls = getAllUrls();
+    readline.emitKeypressEvents(process.stdin);
+    if (process.stdin.isTTY) process.stdin.setRawMode(true);
+    process.stdin.on('keypress', handleKeypress);
+    render();
+}
+
+if (require.main === module) {
+    try {
+        main();
+    } catch (error) {
+        reportError(error);
+    }
+}
+
+// Shared by setup_check.js. The installed manager still runs as a single file.
+module.exports = { readSettingsJson, writeSettingsJson };
